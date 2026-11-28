@@ -1,6 +1,39 @@
 # Armageddon Recomp — Session Handoff & Status
 
-Last updated: 2026-11-27
+Last updated: 2026-11-28
+
+## 2026-11-28: OK opens the WormNET hosting room
+
+Fixed a separate protocol bug in `tools/wormnet_server.py`: the game parses
+`SetGameId` as an HTTP header, while our server returned it in the body. Guest
+`0046d1f0` reads the ID at header offset 13; Host state machine `004767a0`
+requires the resulting CString at `00870cc0` before starting room setup.
+Return `SetGameId: 0x<hex ID>` in the headers, accept the game's `Chan`
+parameter, and decode the echoed ID consistently on close. Three regression
+tests cover creation/header placement, channel selection/filtering, and closing
+a game whose ID exceeds nine. A browser retest reached the hosting room with
+player, team, map and Start controls. No kit edits or WASM rebuild were needed.
+Follow-up verified a password-protected create request, room rendering for another
+15 seconds, and Exit returning to channels with a successful close request. No
+page error, abort or allocation refusal occurred. A guest null-target callback
+exception warning remains in the console; joining and full match execution remain
+unverified. Private evidence: `build/diagnostics/hosting-room-{stable,exited}.png`.
+
+## 2026-11-28: Host dialog input and allocation clipping
+
+The project-owned `wa.ui` plugin corrects Host-control clipping in `0040c750`.
+The popup-client clip is translated to the existing lobby drawing frame before
+intersection; allocation bounds remain control-local. This replaces the earlier
+empty-rectangle workaround, which prevented the allocation abort but hid text.
+The final fix preserves the centered dialog, native input and window ownership.
+No kit files or memory limits were changed.
+
+Release web build `1d3806517347` visibly accepted `HostCheck`, displayed seven
+password-mask characters, and sent the matching create request with `Pwd=1`
+after OK (HTTP 200), with no allocation refusal, abort or page error. Cancel,
+reopen, and typing again also passed. Private
+screenshots and logs are under ignored `build/diagnostics/`. Full multiplayer
+match execution remains unverified.
 
 ## 2026-11-27: Offline stutter profiling baseline
 

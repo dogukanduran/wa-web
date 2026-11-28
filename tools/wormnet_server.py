@@ -119,12 +119,16 @@ def _make_http_handler(state: WormnetState):
         def log_message(self, fmt: str, *args) -> None:
             sys.stderr.write(f"[wormnet-http] {self.address_string()} - {fmt % args}\n")
 
-        def _send_text(self, body: str, status: int = 200) -> None:
+        def _send_text(
+            self, body: str, status: int = 200, headers: dict[str, str] | None = None
+        ) -> None:
             raw = body.encode("latin-1", errors="replace")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=iso-8859-1")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Connection", "close")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -183,13 +187,13 @@ def _make_http_handler(state: WormnetState):
                 return
 
             if path_lower.endswith("/requestchannelscheme.asp"):
-                chan = q("Channel", "#AnythingGoes")
+                chan = q("Channel", q("Chan", "#AnythingGoes"))
                 scheme = state.scheme_for(chan)
                 self._send_text(f"<SCHEME={scheme}>\r\n")
                 return
 
             if path_lower.endswith("/gamelist.asp"):
-                chan = q("Channel", "")
+                chan = q("Channel", q("Chan", ""))
                 games = state.list_games(chan)
                 lines = ["<GAMELISTSTART>"]
                 for g in games:
@@ -205,7 +209,7 @@ def _make_http_handler(state: WormnetState):
                 cmd = q("Cmd", "Create").lower()
                 name = q("Name", q("GameName", "Worms_Match"))
                 nick = q("Nick", q("Nickname", q("UserName", "Host")))
-                chan = q("Channel", "#AnythingGoes")
+                chan = q("Channel", q("Chan", "#AnythingGoes"))
                 host_ip = q("HostIP", q("IPAddress", q("IP", client_ip)))
                 pwd = 1 if q("Pwd", q("Password", "")) not in ("", "0") else 0
                 try:
@@ -213,7 +217,8 @@ def _make_http_handler(state: WormnetState):
                 except ValueError:
                     loc = 49
                 try:
-                    gid = int(q("GameID", q("ID", "0")))
+                    # WA echoes the hexadecimal suffix of SetGameId, without 0x.
+                    gid = int(q("GameID"), 16) if q("GameID") else int(q("ID", "0"))
                 except ValueError:
                     gid = 0
 
@@ -229,12 +234,18 @@ def _make_http_handler(state: WormnetState):
                         pwd=pwd,
                         loc=loc,
                     )
-                    self._send_text(f"SetGameId: {entry.game_id}\r\n<GAMEID {entry.game_id}>\r\nOK\r\n")
+                    # WA's 0046d1f0 consumes SetGameId before the HTTP header
+                    # terminator; putting it in the body silently fails hosting.
+                    # The value begins at line+13, after "SetGameId: 0x".
+                    self._send_text(
+                        f"<GAMEID {entry.game_id}>\r\nOK\r\n",
+                        headers={"SetGameId": f"0x{entry.game_id:x}"},
+                    )
                 return
 
             if path_lower.endswith(("/closegame.asp", "/removegame.asp")):
                 try:
-                    gid = int(q("GameID", q("ID", "0")))
+                    gid = int(q("GameID"), 16) if q("GameID") else int(q("ID", "0"))
                 except ValueError:
                     gid = 0
                 state.close_game(game_id=gid or None, nick=q("Nick", ""), host_ip=client_ip)
