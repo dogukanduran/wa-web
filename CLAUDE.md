@@ -1,0 +1,3 @@
+# Claude workflow rules
+
+Follow `AGENTS.md` and read `PROJECT_STATE.md` at session start. Keep `kit/` pinned and unchanged; implement Worms-specific behavior in this repository. Only propose a kit edit after proving a framework-level defect and getting explicit user approval. Keep original game files, Ghidra databases, exports and generated translations ignored. Use targeted Ghidra/function queries and `tools/wa_function.py`, preserve offline client-side Wasm and OPFS streaming, and update `PROJECT_STATE.md` with verified progress, known issues and next tasks. No online multiplayer work unless explicitly requested.
