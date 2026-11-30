@@ -25,6 +25,11 @@ def stage_web(game_dir, build_root, preset, cfg):
 
 
 def main(argv=None):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import check_kit
+
+    if check_kit.main([]) != 0:
+        return 1
     kit_build = load_kit_build()
     kit_build.web_site = stage_web
     sys.argv = [str(KIT_BUILD), "--game-dir", str(ROOT),

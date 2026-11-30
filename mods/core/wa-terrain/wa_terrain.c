@@ -18,11 +18,14 @@ static uint32_t win32(const PopModApi *api, uint32_t iat, const uint32_t *args,
   api->guest_call(api, read32(api, iat), 0, args, count, &result);
   return result;
 }
+/* Returns from the replaced stdcall wrapper. hook_return is the only way a
+ * REPLACE hook may return: editing EIP/ESP by hand is not seen as handled, so
+ * the kit ran the original - an unimplemented LEADTOOLS import with an unknown
+ * argument count, which left the guest stack off and crashed a WormNET join
+ * when the host's map preview was loaded. */
 static void finish(const PopModApi *api, pop_cpu_v1 *cpu, uint32_t args,
                    uint32_t result) {
-  cpu->eip = read32(api, cpu->esp);
-  cpu->esp += 4 + args * 4;
-  cpu->eax = result;
+  api->hook_return(api, cpu, result, args * 4);
 }
 static void discard(void) {
   free(pending.pixels);

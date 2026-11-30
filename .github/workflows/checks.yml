@@ -28,6 +28,9 @@ jobs:
       - name: Asset stream correctness and copy budget
         run: node tests/stream-buffer.test.cjs
 
+      - name: Kit submodule is unmodified
+        run: python tools/check_kit.py
+
       - name: No game content or derived output is tracked
         run: python tools/check_publication.py
 
