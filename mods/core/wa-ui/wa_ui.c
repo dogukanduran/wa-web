@@ -1,8 +1,8 @@
-/* WA 3.8.1 Host-control clipping compatibility. No kit source changes. */
+/* WA 3.8.1 Host/join-control clipping compatibility. No kit source changes. */
 #include "pop_mod_api.h"
 #include <stdint.h>
 POP_MOD_DECLARE_ABI();
-static uint32_t host_object, host_hwnd;
+static uint32_t dialog_object, dialog_hwnd;
 static uint32_t read32(const PopModApi *api, uint32_t a) {
   uint32_t v = 0;
   api->guest_read_u32(api, a, &v);
@@ -10,7 +10,7 @@ static uint32_t read32(const PopModApi *api, uint32_t a) {
 }
 static int32_t maximum(int32_t a, int32_t b) { return a > b ? a : b; }
 static int32_t minimum(int32_t a, int32_t b) { return a < b ? a : b; }
-/* The Host clip is popup-client relative, but its control rectangle is in
+/* The popup clip is popup-client relative, but its control rectangle is in
  * the lobby's drawing frame. Their already-computed parent-relative copy
  * gives the translation between those frames. Intersect in one frame and
  * derive the allocation rectangle relative to the control, as the guest
@@ -21,8 +21,8 @@ static void layout(const PopModApi *api, pop_cpu_v1 *cpu,
   (void)inv;
   (void)user;
   api->call_original(api, cpu->target, cpu);
-  if (!host_hwnd || read32(api, host_object + 0x20) != host_hwnd ||
-      read32(api, object + 0x94) != host_object + 0x74 ||
+  if (!dialog_hwnd || read32(api, dialog_object + 0x20) != dialog_hwnd ||
+      read32(api, object + 0x94) != dialog_object + 0x74 ||
       !read32(api, object + 0x84))
     return;
   int32_t r[4], q[4], clip[4], intersection[4], allocation[4];
@@ -51,21 +51,25 @@ static void layout(const PopModApi *api, pop_cpu_v1 *cpu,
     api->guest_write_u32(api, object + 0x4c + 4 * i, (uint32_t)intersection[i]);
   }
   api->guest_write_u32(api, object + 0x84, 0);
-  api->guest_write_u32(api, host_object + 0x74 + 0x88, 0);
-  api->guest_write_u32(api, host_object + 0x74 + 0x8c, 0);
+  api->guest_write_u32(api, dialog_object + 0x74 + 0x88, 0);
+  api->guest_write_u32(api, dialog_object + 0x74 + 0x8c, 0);
 }
-static void init_host(const PopModApi *api, pop_cpu_v1 *cpu,
-                      PopHookInvocation *inv, void *user) {
+static void init_dialog(const PopModApi *api, pop_cpu_v1 *cpu,
+                        PopHookInvocation *inv, void *user) {
   (void)inv;
   (void)user;
-  host_object = cpu->ecx;
-  host_hwnd = read32(api, host_object + 0x20);
+  dialog_object = cpu->ecx;
+  dialog_hwnd = read32(api, dialog_object + 0x20);
   api->call_original(api, cpu->target, cpu);
 }
 PopModStatus pop_mod_init(const PopModApi *api) {
   uint32_t hook;
   PopModStatus s =
-      api->hook_install_ex(api, 0x0045d1d0, 0, init_host, POP_HOOK_REPLACE,
+      api->hook_install_ex(api, 0x0045d1d0, 0, init_dialog, POP_HOOK_REPLACE,
+                           POP_HOOK_NO_GAME_VIEW, NULL, &hook);
+  if (s != POP_OK)
+    return s;
+  s = api->hook_install_ex(api, 0x00439b50, 0, init_dialog, POP_HOOK_REPLACE,
                            POP_HOOK_NO_GAME_VIEW, NULL, &hook);
   if (s != POP_OK)
     return s;

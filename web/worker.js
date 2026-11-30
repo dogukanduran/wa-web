@@ -91,11 +91,36 @@ async function dirFor(path, create = true) {
   return dir;
 }
 
+// Directory handles by path, per root: an install writes thousands of files
+// into a few hundred directories, and walking from the root for each one was a
+// large part of the per-file cost.
+const dirCache = new WeakMap();
+function dirOf(root, parts, create) {
+  if (!create) {
+    return parts.reduce(async (dir, p) => (await dir).getDirectoryHandle(p, { create }), Promise.resolve(root));
+  }
+  let cache = dirCache.get(root);
+  if (!cache) dirCache.set(root, (cache = new Map()));
+  let dir = Promise.resolve(root);
+  let key = "";
+  for (const p of parts) {
+    key += "/" + p;
+    let next = cache.get(key);
+    if (!next) {
+      const parent = dir;
+      next = parent.then((d) => d.getDirectoryHandle(p, { create }));
+      cache.set(key, next);
+      next.catch(() => cache.delete(key));
+    }
+    dir = next;
+  }
+  return dir;
+}
+
 async function fileFor(root, rel, create) {
   const parts = rel.split("/");
   const name = parts.pop();
-  let dir = root;
-  for (const p of parts) dir = await dir.getDirectoryHandle(p, { create });
+  const dir = await dirOf(root, parts, create);
   return dir.getFileHandle(name, { create });
 }
 
@@ -112,8 +137,8 @@ async function writeBytes(root, rel, bytes) {
   const access = await handle.createSyncAccessHandle();
   access.truncate(0);
   const n = access.write(bytes, { at: 0 });
-  access.flush();
-  access.close();
+  access.close(); // close persists the data; a flush per file only added a sync
+
   if (n !== bytes.length) throw new DOMException("short write", "QuotaExceededError");
 }
 
@@ -249,26 +274,58 @@ const handlers = {
     const stamp = new TextDecoder().decode(hdr.subarray(8, 24));
     const dec = new TextDecoder();
 
+    // Reading the pak, decoding music and writing files overlap: each file is
+    // handed to a bounded pool and the stream keeps going. Done one after the
+    // other, a fresh install spent ~15 s decoding the 18 music tracks and ~14 s
+    // in 4407 sequential OPFS writes before it could start the game.
+    const MAX_IN_FLIGHT = 32, MAX_OGG_IN_FLIGHT = 4;
+    const inFlight = new Set();
+    let oggInFlight = 0;
+    let failure = null;
+    const track = (promise) => {
+      const p = promise.then(
+        () => { filesDone++; },
+        (e) => { failure = failure || e; },
+      ).finally(() => inFlight.delete(p));
+      inFlight.add(p);
+    };
+    const waitBelow = async (limit, extra = () => false) => {
+      while ((inFlight.size >= limit || extra()) && !failure) await Promise.race(inFlight);
+      if (failure) throw failure;
+    };
+
     for (let i = 0; i < totalFiles; i++) {
       const lenBytes = await sb.readExact(2);
       const pathLen = lenBytes[0] | (lenBytes[1] << 8);
       const rel = dec.decode(await sb.readExact(pathLen));
       const szBytes = await sb.readExact(4);
       const sz = new DataView(szBytes.buffer, szBytes.byteOffset, 4).getUint32(0, true);
-      let data = await sb.readExact(sz);
+      // A copy: readExact may return a view of the network chunk, which the
+      // next reads would otherwise keep alive or (for split records) reuse.
+      const data = (await sb.readExact(sz)).slice();
 
       if (sz >= 16 && data[0] === 0x52 && data[1] === 0x43 && data[2] === 0x4f && data[3] === 0x47) { // "RCOG"
+        await waitBelow(MAX_IN_FLIGHT, () => oggInFlight >= MAX_OGG_IN_FLIGHT);
+        oggInFlight++;
         const hv = new DataView(data.buffer, data.byteOffset, 16);
         const samplesPerCh = hv.getUint32(4, true);
         const sampleRate = hv.getUint32(8, true);
         const channels = hv.getUint16(12, true);
-        const decoded = await decodeOggOnMain(samplesPerCh, sampleRate, channels, data.subarray(16));
-        data = encodeRcwvFromFloat(decoded.channels, decoded.length, sampleRate);
+        track((async () => {
+          try {
+            const decoded = await decodeOggOnMain(samplesPerCh, sampleRate, channels, data.subarray(16));
+            await writeBytes(root, rel, encodeRcwvFromFloat(decoded.channels, decoded.length, sampleRate));
+          } finally {
+            oggInFlight--;
+          }
+        })());
+      } else {
+        await waitBelow(MAX_IN_FLIGHT);
+        track(writeBytes(root, rel, data));
       }
-
-      await writeBytes(root, rel, data);
-      filesDone++;
     }
+    while (inFlight.size) await Promise.race(inFlight);
+    if (failure) throw failure;
 
     const enc = new TextEncoder();
     await writeBytes(root, ".count", enc.encode(String(totalFiles)));

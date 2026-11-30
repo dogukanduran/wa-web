@@ -9,10 +9,13 @@ import hashlib
 import http.server
 import json
 import shutil
+import socket
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 from pathlib import Path
 
@@ -23,6 +26,30 @@ import game_config  # noqa: E402
 import net_relay  # noqa: E402
 import wormnet_server  # noqa: E402
 
+
+def configure_relay():
+    # The pinned relay calls alloc_child_sid (which takes HUB.lock) while
+    # handling a virtual connect under that same lock. Configure this before
+    # serving any clients; replacing a live hub's lock would be unsafe.
+    net_relay.HUB.lock = threading.RLock()
+
+
+def relay_client_ip(peer):
+    """Recover the browser behind a relay's loopback HTTP connection."""
+    with net_relay.HUB.lock:
+        for client in net_relay.HUB.clients.values():
+            for info in client.sockets.values():
+                sock = info.get("ext_sock")
+                if sock is not None:
+                    try:
+                        if sock.getsockname() == peer:
+                            return net_relay.ip_to_str(client.ip)
+                    except OSError:
+                        # The browser may close a socket during the lookup.
+                        pass
+    return None
+
+
 BUILD_STAMP = "__RECOMP_BUILD__"
 CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'"
 RECOMP_FILES = (
@@ -31,7 +58,6 @@ RECOMP_FILES = (
     "ArmageddonRecomp.data",
     "audio-worklet.js",
     "env.mjs",
-    "net-relay.mjs",
 )
 
 IMA_INDEX_TABLE = (-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8)
@@ -379,6 +405,47 @@ class IsolatedHandler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
 
+def lan_addresses() -> list[str]:
+    """This machine's IPv4 addresses other than loopback (no packets are sent)."""
+    found = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.add(info[4][0])
+    except OSError:
+        pass
+    try:  # the address of the default route's interface
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # TEST-NET-1: connect() on UDP sends nothing
+            found.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    return sorted(a for a in found if not a.startswith("127."))
+
+
+def tls_context(cert_dir: Path) -> ssl.SSLContext:
+    """A self-signed certificate for localhost and this machine's LAN addresses.
+
+    Browsers only allow the game's threads (SharedArrayBuffer) on a secure
+    origin; http://localhost counts, http://<LAN IP> does not. Over HTTPS another
+    computer can play once its browser has accepted this certificate. It is made
+    again when the LAN addresses change.
+    """
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    cert, key, names_file = cert_dir / "cert.pem", cert_dir / "key.pem", cert_dir / "names.txt"
+    names = ["DNS:localhost", "IP:127.0.0.1"] + [f"IP:{a}" for a in lan_addresses()]
+    san = ",".join(names)
+    if not (cert.is_file() and key.is_file() and names_file.is_file() and names_file.read_text() == san):
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825",
+             "-keyout", str(key), "-out", str(cert), "-subj", "/CN=Worms Armageddon (local)",
+             "-addext", f"subjectAltName={san}"],
+            check=True, capture_output=True)
+        names_file.write_text(san)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--recomp-dir", type=Path, default=ROOT / "build" / "web" / "recomp")
@@ -386,20 +453,32 @@ def main():
     ap.add_argument("--repack", action="store_true", help="Force re-packing game assets")
     ap.add_argument("--serve", type=int, nargs="?", const=8080, default=None)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--tls", action="store_true",
+                    help="Serve HTTPS with a self-signed certificate (needed to play from another computer)")
     args = ap.parse_args()
 
     stage(args.recomp_dir, args.out, repack=args.repack)
     if args.serve is not None:
+        configure_relay()
         wormnet_server.start_wormnet_server(
             http_host="0.0.0.0",
             http_port=17080,
             irc_host="0.0.0.0",
             irc_port=6667,
             public_host="10.0.0.1",
+            client_ip_resolver=relay_client_ip,
         )
         handler = functools.partial(IsolatedHandler, directory=str(args.out))
         with http.server.ThreadingHTTPServer((args.host, args.serve), handler) as srv:
-            print(f"Serving Worms Armageddon at http://{args.host}:{args.serve}/")
+            scheme = "http"
+            if args.tls:
+                ctx = tls_context(ROOT / "build" / "tls")
+                # Handshake in the request thread, so one slow client cannot stall accept().
+                srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+                scheme = "https"
+            hosts = lan_addresses() if args.host == "0.0.0.0" else [args.host]
+            for h in (["127.0.0.1"] if args.host == "0.0.0.0" else []) + hosts:
+                print(f"Serving Worms Armageddon at {scheme}://{h}:{args.serve}/")
             srv.serve_forever()
 
 

@@ -1,4 +1,4 @@
 [submodule "kit"]
 	path = kit
-	url = https://github.com/dogukanduran/recomp-kit
+	url = https://github.com/dogukanduran/recomp-kit.git
 	branch = wa-web

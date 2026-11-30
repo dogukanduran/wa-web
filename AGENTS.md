@@ -13,9 +13,11 @@ Instructions for AI coding agents working on **Armageddon Recomp** (`/Users/0xbe
 
 ---
 
-## 2. Architecture (`veritr1x/recomp-kit`)
+## 2. Architecture (`recomp-kit`)
 
-- `kit/` is the `veritr1x/recomp-kit` git submodule. Local Win32/MFC/DirectDraw/SDL shims currently live in `kit/` (see `STATUS.md` for the full list).
+- `kit/` is a git submodule pinned to a frozen commit of the `dogukanduran/recomp-kit` fork (branch `wa-web`) of `veritr1x/recomp-kit`. The fork is kept only because stock upstream lacks 32-bit DirectDraw display modes that WA's default renderer needs; nothing is added to it. Treat its commit as a stable dependency. Do not edit it for Worms-specific behavior; put guest patches, overrides, configuration and compatibility code in this repository. A kit edit requires evidence of a framework-level defect and explicit user approval, and then goes upstream as a pull request, not into a fork.
+- Game-owned native code lives in `native/` and is compiled into the kit's `recomp_runtime` by `mods/CMakeLists.txt` (the stock kit adds `<game>/mods` as a CMake subdirectory). Import shims there register after `imports_init()` and win over the kit's (`imports_register`: later registrations override). `native/net/wa_wsock.cpp` (Winsock over the WebSocket relay), `tools/net_relay.py` and `web/net-relay.mjs` are the multiplayer stack; `native/wa_coro.cpp` is the AI/turn coroutine bridge.
+- `tools/check_kit.py` fails on any local kit change; `tools/build.py` runs it first.
 - Target binary: 32-bit x86 PE `WA.exe` (GOG v3.8.1, `SHA-256: 10d8172b5761bb5a1cb4ec219fdaca5015c0b86b6638c8dbcc8f5d0618c0a8b9`).
   - `image_base = 0x00400000`, `entry_point = 0x005d8b6c`, `.text = 0x00401000..0x006194d3`.
   - Extra translator `entry_points` in `game.toml`: `[0x005d8b6c, 0x005ddccf, 0x006060f4, 0x005c4c43]` (`0x005c4c43` = `_AfxCbtFilterHook`).
@@ -37,6 +39,8 @@ Instructions for AI coding agents working on **Armageddon Recomp** (`/Users/0xbe
 
 - Use the `rea` MCP server (with Ghidra configured via `GHIDRA_INSTALL_DIR`) or `build/recomp/gen/chunk_*.c` to inspect `WA.exe` entry points, MFC message handlers, DirectDraw/DirectInput setup, and indirect call targets.
 - Document verified addresses and symbol names in `globals.toml`, `game.toml`, and `STATUS.md`.
+- Keep persistent Ghidra project data under ignored `analysis/ghidra/`; never commit Ghidra databases or copyrighted disassembly. Reuse the configured local Ghidra project and cached decompilation. Use `tools/wa_function.py` for address/function lookups across Ghidra exports and generated C++ instead of scanning whole generated binaries.
+- Record verified reusable findings in `PROJECT_STATE.md` and `STATUS.md`, with address, evidence source, confidence, and generated-code mapping where known.
 
 ---
 
@@ -46,3 +50,4 @@ Instructions for AI coding agents working on **Armageddon Recomp** (`/Users/0xbe
 - **Targeted reads only:** Never read whole `build/recomp/gen/chunk_*.c` files or large docs like `kit/CHANGELOG.md`; run `rg -n` for the address/symbol first and read only the relevant function's line range.
 - **Targeted `rea` calls:** Prefer `procedure_pseudo_code`, `xrefs`, and `search_procedures` over `batch_decompile` or `decompile_all`.
 - **Delegate broad searches:** Use the `research` subagent for multi-file RE traces or broad `kit/` surveys to keep raw search output out of the main context.
+- Keep `PROJECT_STATE.md` concise and current; check it at session start. `CLAUDE.md` mirrors these repository workflow constraints for Claude sessions.

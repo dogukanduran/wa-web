@@ -112,7 +112,7 @@ class WormnetState:
         return "Pf,Be"
 
 
-def _make_http_handler(state: WormnetState):
+def _make_http_handler(state: WormnetState, client_ip_resolver=None):
     class WormnetHTTPHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
@@ -146,8 +146,10 @@ def _make_http_handler(state: WormnetState):
                         return vals[0]
                 return default
 
+            relay_ip = client_ip_resolver(self.client_address) if client_ip_resolver else None
             client_ip = (
-                self.headers.get("UserServerIP")
+                relay_ip
+                or self.headers.get("UserServerIP")
                 or q("IPAddress")
                 or q("HostIP")
                 or q("IP")
@@ -210,7 +212,10 @@ def _make_http_handler(state: WormnetState):
                 name = q("Name", q("GameName", "Worms_Match"))
                 nick = q("Nick", q("Nickname", q("UserName", "Host")))
                 chan = q("Channel", q("Chan", "#AnythingGoes"))
-                host_ip = q("HostIP", q("IPAddress", q("IP", client_ip)))
+                # A relayed request arrives from loopback, and the game's
+                # HostIP may be its placeholder hostname ("recomp"). Advertise
+                # the originating browser's virtual LAN address when known.
+                host_ip = relay_ip or q("HostIP", q("IPAddress", q("IP", client_ip)))
                 pwd = 1 if q("Pwd", q("Password", "")) not in ("", "0") else 0
                 try:
                     loc = int(q("Loc", q("Location", "49")))
@@ -555,7 +560,9 @@ class WormnetIRCServer:
                 peers.update(members)
             c.channels.clear()
         if c.nick:
-            self.state.close_game(nick=c.nick)
+            # WA leaves IRC when entering the hosted game. The HTTP Close
+            # request (or the existing listing TTL), not IRC departure, owns
+            # the game listing's lifetime.
             for p in peers:
                 if p is not c:
                     p.send_line(f":{c.prefix} QUIT :{reason}")
@@ -576,12 +583,13 @@ def start_wormnet_server(
     irc_host: str = "0.0.0.0",
     irc_port: int = 6667,
     public_host: str = "10.0.0.1",
+    client_ip_resolver=None,
 ) -> WormnetState:
     state = WormnetState(irc_host=public_host, irc_port=irc_port, http_port=http_port)
     irc = WormnetIRCServer(state=state, host=irc_host, port=irc_port)
     irc.start_in_thread()
 
-    handler = _make_http_handler(state)
+    handler = _make_http_handler(state, client_ip_resolver)
     httpd = _ThreadedHTTPServer((http_host, http_port), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"WormNET HTTP listening on http://{http_host}:{http_port}/ (IRC -> {public_host}:{irc_port})")

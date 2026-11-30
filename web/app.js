@@ -1,6 +1,10 @@
 import { queryEnvironment, executablePath } from "./env.mjs?v=__RECOMP_BUILD__";
 import { createCanvasDevice } from "./webgpu.mjs?v=__RECOMP_BUILD__";
 import { initNetRelay } from "./net-relay.mjs?v=__RECOMP_BUILD__";
+import { installGamepadFocusFilter } from "./gamepad-focus.mjs?v=__RECOMP_BUILD__";
+
+// Controllers drive WA only while this page has focus (see gamepad-focus.mjs).
+installGamepadFocusFilter();
 
 const worker = new Worker(new URL("./worker.js?v=__RECOMP_BUILD__", import.meta.url), { type: "module" });
 let nextId = 1;
