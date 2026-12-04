@@ -91,3 +91,21 @@ test('large fragmented assets allocate one result and copy each byte once', asyn
   assert.ok(record.every(value => value === 0x5a));
   assert.deepEqual(costs, { allocated: size, copied: size });
 });
+
+test('a download that stops sending data fails instead of hanging', async () => {
+  const context = vm.createContext({ self: {}, Uint8Array, setTimeout, clearTimeout, Promise, Error });
+  const source = fs.readFileSync(path.join(__dirname, '../web/worker.js'), 'utf8');
+  vm.runInContext(`${source}\nglobalThis.BufferUnderTest = StreamBuffer;`, context);
+  let cancelled = false;
+  let reads = 0;
+  const reader = {
+    read() {
+      // First chunk arrives, then the connection goes silent.
+      return reads++ === 0 ? Promise.resolve({ value: bytes(1, 2), done: false }) : new Promise(() => {});
+    },
+    cancel() { cancelled = true; return Promise.resolve(); },
+  };
+  const stream = new context.BufferUnderTest(reader, 4, () => {}, 50);
+  await assert.rejects(stream.readExact(4), /stopped receiving data/);
+  assert.equal(cancelled, true);
+});
