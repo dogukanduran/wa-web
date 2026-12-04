@@ -164,3 +164,17 @@ the joiner reaches the host's lobby, both players listed, chat works.
   _wa_debug_rd32(addr); WA_NET_DEBUG=1 for relay logging in tools/net_relay.py.
   RECOMP_WEB_PROFILING_FUNCS=ON at configure time keeps wasm function names.
 - Not yet tested: starting an actual match between two players, password-protected rooms.
+
+## Lobby map choice crash fixed: LEADTOOLS thumbnail path (2026-12-01)
+
+- User report: "can't press Ready", "/ready, !ready don't work", joiner sees the yellow map as an invalid map.
+- Reproduced with the user's own profiles: Ready works once a team is added (team/map/option changes un-ready everyone, as in WA). `/ready` and `!ready` are not WA commands. The real bug: when the host picks a built-in map (e.g. Beach) from the map dropdown, WA builds a colour thumbnail (`00448d00`, also `0043cc70` 480x174 and level colour reduction `0048d820`) through LEADTOOLS `L_ConvertFromDIB → L_ColorResBitmap → L_FreeBitmap → L_ConvertToDIB` (LTKRN ord 110/108/125/111). They were unimplemented with unknown argument counts → `memory access out of bounds`; the host's game froze (no Ready/Start possible) and the joiner never received a valid map.
+- Fix (`mods/core/wa-terrain/wa_terrain.c`, kit untouched): every LEADTOOLS thunk WA imports (`005f0e8c`–`005f0ec2`) is replaced for all callers. Bitmaps are kept host-side by BITMAPHANDLE address. ColorRes implements 24 bpp expansion and 8 bpp with optimized palette (median cut) and Floyd–Steinberg (`0x10000`). Palette entry flags as WA sets them: 0 fixed usable, 1 unused, 2 empty → filled with optimized colours and written back to pPalette. LTRI loading now serves any caller (`.thm` thumbnails in `0048f2d0`), keeping the 1920x696 check only for the joiner loader `0044b011`. L_FileInfo/L_LoadFile/L_ResampleBitmap/L_SaveFileOffset (map-editor BMP/TGA import, CMP save) fail cleanly with the right stdcall arg counts (3/7/3/10); L_InitBitmap (4) succeeds as a no-op.
+- Verified (web stamp `e7b226b33f6e`, two browsers from copies of the user's profiles): random map preview still reaches the joiner; host picks Beach → full-colour thumbnail on host and joiner, no errors; both add a team, both Ready, Start → match on Beach in sync. Captures in `build/diagnostics/lobby/r3-*`.
+- Not yet: map-editor image import (BMP/TGA via LEADTOOLS) and saving maps that use `L_SaveFileOffset`; other built-in maps besides Beach; custom PNG maps from `User/SavedLevels`.
+
+## Stale WormNET rooms after a tab closes (2026-12-04)
+
+- User report: joining showed "Connection is taking a while…" forever. The joiner had picked a room ("Playeramciik", 10.0.0.2) whose host tab was already closed; the live room was another entry. A closed/reloaded tab never sends `Game.asp?Cmd=Close`, so rooms stayed listed until the 1 h TTL.
+- Fix: `tools/net_relay.py` `HUB.on_disconnect` listeners run with the virtual IP when a relay WebSocket ends; `tools/serve_web.py` registers `close_game(host_ip=ip)`. IRC departure still does not remove listings (WA leaves IRC on entering its room). Test `test_closing_a_tab_removes_its_hosted_room` (real `handle_websocket` over a socketpair); 8 WormNET tests pass. No WASM rebuild.
+- Also verified (two tabs, one Chrome profile, Chrome background throttling on): Ready works for host and joiner, including after 6 min in a background tab. The bulb stays off until the player has a team in the game (original WA rule). Two tabs in one profile share the saved nickname.

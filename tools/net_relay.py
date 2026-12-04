@@ -115,6 +115,9 @@ class _RelayHub:
         self.clients = {}  # ip_int -> Client
         self.next_host_octet = 2
         self.next_child_sid = 0x40000000
+        # Called with the dotted virtual IP after a browser's relay socket
+        # closes (tab closed or reloaded), outside the hub lock.
+        self.on_disconnect = []
 
     def alloc_client(self, sock):
         with self.lock:
@@ -416,5 +419,10 @@ def handle_websocket(handler):
         client.closed = True
         HUB.remove_client(client)
         print("[net-relay] client disconnected: %s" % ip_to_str(client.ip), flush=True)
+        for callback in list(HUB.on_disconnect):
+            try:
+                callback(ip_to_str(client.ip))
+            except Exception as e:  # a listener must not break the relay
+                print("[net-relay] disconnect listener failed: %s" % e, flush=True)
     handler.close_connection = True
     return True

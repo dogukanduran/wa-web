@@ -135,6 +135,36 @@ class RelayIdentityTests(unittest.TestCase):
         state.close_game(game_id=game.game_id)
         self.assertEqual(state.list_games(), [])
 
+    def test_closing_a_tab_removes_its_hosted_room(self):
+        # A closed or reloaded tab never sends WormNET's Close, so serve_web
+        # drops the host's rooms when its relay WebSocket ends.
+        relay = serve_web.net_relay
+        hub = relay._RelayHub()
+        state = wormnet_server.WormnetState()
+        hub.on_disconnect.append(lambda ip: state.close_game(host_ip=ip))
+        server_side, browser_side = socket.socketpair()
+        self.addCleanup(browser_side.close)
+        handler = SimpleNamespace(
+            headers={"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="},
+            connection=server_side,
+            send_response=lambda *a: None, send_header=lambda *a: None,
+            end_headers=lambda: None, send_error=lambda *a: None,
+            close_connection=False)
+        with patch.object(relay, "HUB", hub):
+            serve = threading.Thread(target=relay.handle_websocket, args=(handler,), daemon=True)
+            serve.start()
+            for _ in range(100):
+                if hub.clients:
+                    break
+                threading.Event().wait(0.01)
+            host_ip = relay.ip_to_str(next(iter(hub.clients)))
+            state.create_game("TabRoom", "Player", host_ip, "Intermediate")
+            other = state.create_game("OtherRoom", "Other", "10.0.0.99", "Intermediate")
+            browser_side.shutdown(socket.SHUT_RDWR)
+            serve.join(timeout=3)
+        self.assertFalse(serve.is_alive())
+        self.assertEqual(state.list_games("Intermediate"), [other])
+
 
 if __name__ == "__main__":
     unittest.main()
