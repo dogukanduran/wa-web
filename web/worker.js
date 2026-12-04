@@ -132,9 +132,25 @@ async function readText(root, rel) {
   }
 }
 
+// Chrome sometimes never settles createSyncAccessHandle() when many files are
+// opened while music decodes on the page (seen in incognito, over a slow
+// tunnel). Ask again after a while; a handle that turns up late is closed so
+// it cannot hold the file's lock.
+async function openForWrite(handle, rel) {
+  for (let attempt = 1; ; attempt++) {
+    const pending = handle.createSyncAccessHandle();
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, 10000, null); });
+    const access = await Promise.race([pending, late]).finally(() => clearTimeout(timer));
+    if (access) return access;
+    pending.then((a) => a.close(), () => {});
+    if (attempt >= 5) throw new Error(`Saving "${rel}" did not start. Reload the page to try again.`);
+  }
+}
+
 async function writeBytes(root, rel, bytes) {
   const handle = await fileFor(root, rel, true);
-  const access = await handle.createSyncAccessHandle();
+  const access = await openForWrite(handle, rel);
   access.truncate(0);
   const n = access.write(bytes, { at: 0 });
   access.close(); // close persists the data; a flush per file only added a sync
@@ -149,11 +165,24 @@ function humanBytes(n) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+// Rejects with `message` when `promise` has not settled after `ms`.
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 class StreamBuffer {
-  constructor(reader, totalBytes, onBytes) {
+  // stallMs > 0: give up when no data arrives for that long. Over a slow or
+  // capped tunnel the response can stop short of its last bytes; without this
+  // the page sat at 99% forever.
+  constructor(reader, totalBytes, onBytes, stallMs = 0) {
     this.reader = reader;
     this.totalBytes = totalBytes;
     this.onBytes = onBytes;
+    this.stallMs = stallMs;
     this.buf = new Uint8Array(0);
     this.pos = 0;
     this.done = false;
@@ -162,7 +191,11 @@ class StreamBuffer {
   async nextChunk() {
     while (this.pos === this.buf.length) {
       if (this.done) throw new Error("Unexpected end of assets.pak");
-      const { done, value } = await this.reader.read();
+      const read = this.reader.read();
+      const { done, value } = this.stallMs
+        ? await withTimeout(read, this.stallMs, "The download stopped receiving data. Reload the page to try again.")
+            .catch((e) => { this.reader.cancel?.().catch(() => {}); throw e; })
+        : await read;
       if (done) { this.done = true; continue; }
       this.received += value.length;
       this.onBytes(this.received);
@@ -249,22 +282,31 @@ const handlers = {
     let filesDone = 0;
     let totalFiles = 0;
     let lastReport = 0;
+    let received = 0;
 
-    const sb = new StreamBuffer(res.body.getReader(), totalBytes, (received) => {
+    // Reported on new bytes and on finished files, so the page keeps moving
+    // while the last files are written and music is decoded after the download.
+    const report = (force = false) => {
       const now = performance.now();
-      if (now - lastReport > 100 || received === totalBytes) {
-        lastReport = now;
-        self.postMessage({
-          progress: {
-            filesDone,
-            filesTotal: totalFiles,
-            bytesDone: received,
-            bytesTotal: totalBytes,
-            current: `${humanBytes(received)} / ${humanBytes(totalBytes)}`,
-          },
-        });
-      }
-    });
+      if (!force && now - lastReport <= 100) return;
+      lastReport = now;
+      const downloaded = totalBytes && received >= totalBytes;
+      self.postMessage({
+        progress: {
+          filesDone,
+          filesTotal: totalFiles,
+          bytesDone: received,
+          bytesTotal: totalBytes,
+          current: downloaded
+            ? `installing (${humanBytes(totalBytes)} downloaded)`
+            : `${humanBytes(received)} / ${humanBytes(totalBytes)}`,
+        },
+      });
+    };
+    const sb = new StreamBuffer(res.body.getReader(), totalBytes, (n) => {
+      received = n;
+      report(n === totalBytes);
+    }, 30000);
 
     const hdr = await sb.readExact(24);
     const dv = new DataView(hdr.buffer, hdr.byteOffset, hdr.byteLength);
@@ -284,7 +326,7 @@ const handlers = {
     let failure = null;
     const track = (promise) => {
       const p = promise.then(
-        () => { filesDone++; },
+        () => { filesDone++; report(filesDone === totalFiles); },
         (e) => { failure = failure || e; },
       ).finally(() => inFlight.delete(p));
       inFlight.add(p);
@@ -313,15 +355,19 @@ const handlers = {
         const channels = hv.getUint16(12, true);
         track((async () => {
           try {
-            const decoded = await decodeOggOnMain(samplesPerCh, sampleRate, channels, data.subarray(16));
-            await writeBytes(root, rel, encodeRcwvFromFloat(decoded.channels, decoded.length, sampleRate));
+            const decoded = await withTimeout(
+              decodeOggOnMain(samplesPerCh, sampleRate, channels, data.subarray(16)), 120000,
+              `Decoding music "${rel}" did not finish. Reload the page to try again.`);
+            await withTimeout(writeBytes(root, rel, encodeRcwvFromFloat(decoded.channels, decoded.length, sampleRate)),
+              90000, `Saving "${rel}" did not finish. Reload the page to try again.`);
           } finally {
             oggInFlight--;
           }
         })());
       } else {
         await waitBelow(MAX_IN_FLIGHT);
-        track(writeBytes(root, rel, data));
+        track(withTimeout(writeBytes(root, rel, data), 90000,
+          `Saving "${rel}" did not finish. Reload the page to try again.`));
       }
     }
     while (inFlight.size) await Promise.race(inFlight);
