@@ -460,7 +460,7 @@ def main():
     stage(args.recomp_dir, args.out, repack=args.repack)
     if args.serve is not None:
         configure_relay()
-        wormnet_server.start_wormnet_server(
+        wormnet = wormnet_server.start_wormnet_server(
             http_host="0.0.0.0",
             http_port=17080,
             irc_host="0.0.0.0",
@@ -468,6 +468,10 @@ def main():
             public_host="10.0.0.1",
             client_ip_resolver=relay_client_ip,
         )
+        # A closed or reloaded tab never sends WormNET's Close request, so its
+        # room would stay listed and joining it would time out. The relay
+        # address dies with the tab: drop that host's rooms then.
+        net_relay.HUB.on_disconnect.append(lambda ip: wormnet.close_game(host_ip=ip))
         handler = functools.partial(IsolatedHandler, directory=str(args.out))
         with http.server.ThreadingHTTPServer((args.host, args.serve), handler) as srv:
             scheme = "http"
